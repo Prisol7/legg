@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Robot Dog Controller</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #f5f5f5;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            color: #222;
+        }
+        h1 {
+            margin: 20px 0 5px;
+            font-size: 28px;
+            font-weight: 600;
+            color: #e8839b;
+        }
+        .status-bar {
+            font-size: 13px;
+            color: #666;
+            margin-bottom: 10px;
+        }
+
+        .canvas-wrapper {
+            background: #ffffff;
+            border-radius: 16px;
+            padding: 16px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+            border: 1px solid #e8e0e0;
+        }
+        canvas {
+            border-radius: 10px;
+            cursor: crosshair;
+            display: block;
+        }
+        .data-display {
+            margin-top: 16px;
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .data-card {
+            background: #ffffff;
+            border: 1px solid #e8e0e0;
+            border-radius: 10px;
+            padding: 12px 20px;
+            text-align: center;
+            min-width: 120px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+        }
+        .data-card .label { font-size: 11px; color: #aaa; text-transform: uppercase; letter-spacing: 1px; }
+        .data-card .value { font-size: 22px; font-weight: 700; color: #d4a843; margin-top: 4px; }
+    </style>
+</head>
+<body>
+    <h1>Robot Dog Controller</h1>
+    <!--
+    <div class="status-bar">
+        Status: <span id="conn-status" class="disconnected">Disconnected</span>
+    </div>
+    -->
+    <div class="canvas-wrapper">
+        <canvas id="canvas" width="700" height="600"></canvas>
+    </div>
+    <div class="data-display">
+        <div class="data-card"><div class="label">Left Leg</div><div class="value" id="val-ll">45.0&deg;</div></div>
+        <div class="data-card"><div class="label">Left Joint</div><div class="value" id="val-lj">0.0&deg;</div></div>
+        <div class="data-card"><div class="label">Right Leg</div><div class="value" id="val-rl">45.0&deg;</div></div>
+        <div class="data-card"><div class="label">Right Joint</div><div class="value" id="val-rj">0.0&deg;</div></div>
+        <div class="data-card"><div class="label">Left Wheel</div><div class="value" id="val-lw">Stopped</div></div>
+        <div class="data-card"><div class="label">Right Wheel</div><div class="value" id="val-rw">Stopped</div></div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.4/socket.io.min.js"></script>
+    <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const socket = io();
+
+    socket.on("connect", () => {
+        const el = document.getElementById("conn-status");
+        el.textContent = "Connected";
+        el.className = "connected";
+    });
+    socket.on("disconnect", () => {
+        const el = document.getElementById("conn-status");
+        el.textContent = "Disconnected";
+        el.className = "disconnected";
+    });
+
+    const START_ANGLE = 45;
+    const DEG = Math.PI / 180;
+    const CX = 350, CY = 300;
+    const LEG_SPACING = 260;
+    const WHEEL_SPACING = 260;
+    const LEG_Y = CY - 140;
+    const WHEEL_Y = CY + 160;
+
+    const parts = [
+        { type: "leg",   x: CX - LEG_SPACING/2,   y: LEG_Y,   len: 100, angle: START_ANGLE, initialAngle: START_ANGLE, label: "Left Leg" },
+        { type: "joint", x: 0, y: 0,               len: 80,  angle: START_ANGLE, initialAngle: START_ANGLE, relativeAngle: 0, label: "Left Joint" },
+        { type: "leg",   x: CX + LEG_SPACING/2,   y: LEG_Y,   len: 100, angle: START_ANGLE, initialAngle: START_ANGLE, label: "Right Leg" },
+        { type: "joint", x: 0, y: 0,               len: 80,  angle: START_ANGLE, initialAngle: START_ANGLE, relativeAngle: 0, label: "Right Joint" },
+        { type: "wheel", x: CX - WHEEL_SPACING/2, y: WHEEL_Y, radius: 40, angle: 0, speed: 0, label: "Left Wheel" },
+        { type: "wheel", x: CX + WHEEL_SPACING/2, y: WHEEL_Y, radius: 40, angle: 0, speed: 0, label: "Right Wheel" },
+    ];
+
+    function initJoints() {
+        for (let i of [0, 2]) {
+            const leg = parts[i], joint = parts[i + 1];
+            joint.x = leg.x + leg.len * Math.cos(leg.angle * DEG);
+            joint.y = leg.y + leg.len * Math.sin(leg.angle * DEG);
+            joint.relativeAngle = 0;
+            joint.angle = leg.angle;
+        }
+    }
+    initJoints();
+
+    let activePart = null;
+    let startX = 0, startY = 0;
+    let isSending = false;
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // White background
+        ctx.fillStyle = "#fefefe";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Background grid
+        ctx.strokeStyle = "#f0eded";
+        ctx.lineWidth = 1;
+        for (let x = 0; x < canvas.width; x += 30) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke(); }
+        for (let y = 0; y < canvas.height; y += 30) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke(); }
+
+        // Title
+        ctx.fillStyle = "#e8839b";
+        ctx.font = "bold 20px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        
+
+        // Draw body outline connecting leg origins
+        ctx.strokeStyle = "#ddd";
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.moveTo(parts[0].x, parts[0].y);
+        ctx.lineTo(parts[2].x, parts[2].y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        for (const p of parts) {
+            if (p.type === "wheel") {
+                drawWheel(p);
+            } else {
+                drawLegSegment(p);
+            }
+        }
+    }
+
+    function drawLegSegment(p) {
+        const endX = p.x + p.len * Math.cos(p.angle * DEG);
+        const endY = p.y + p.len * Math.sin(p.angle * DEG);
+        const isJoint = p.type === "joint";
+
+        // Line
+        ctx.strokeStyle = isJoint ? "#8ad4a8" : "#e8c84a";
+        ctx.lineWidth = 7;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // Pivot dot
+        ctx.fillStyle = isJoint ? "#8ad4a8" : "#e8c84a";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Endpoint dot
+        ctx.fillStyle = "#ccc";
+        ctx.beginPath();
+        ctx.arc(endX, endY, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Label
+        const midX = (p.x + endX) / 2;
+        const midY = (p.y + endY) / 2;
+        const perpX = -Math.sin(p.angle * DEG);
+        const perpY = Math.cos(p.angle * DEG);
+        const pad = 35;
+        const lx = isJoint ? midX + pad * perpX : midX - pad * perpX;
+        const ly = isJoint ? midY + pad * perpY : midY - pad * perpY;
+
+        ctx.fillStyle = "#999";
+        ctx.font = "bold 12px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(p.label, lx, ly);
+
+        const displayAngle = isJoint ? p.relativeAngle : p.angle;
+        ctx.fillStyle = "#bbb";
+        ctx.font = "11px 'Segoe UI', sans-serif";
+        ctx.fillText(displayAngle.toFixed(1) + "\u00B0", lx, ly + 15);
+    }
+
+    function drawWheel(p) {
+        // Outer ring
+        ctx.strokeStyle = p.speed !== 0 ? "#e8839b" : "#ddd";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Fill
+        ctx.fillStyle = p.speed > 0 ? "rgba(138,212,168,0.15)" : p.speed < 0 ? "rgba(232,131,155,0.15)" : "rgba(0,0,0,0.02)";
+        ctx.fill();
+
+        // Direction arrow
+        const aRad = p.angle * DEG;
+        const ax = p.x + p.radius * 0.7 * Math.cos(aRad);
+        const ay = p.y + p.radius * 0.7 * Math.sin(aRad);
+        ctx.strokeStyle = "#e8839b";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(ax, ay);
+        ctx.stroke();
+
+        // Arrowhead
+        const headLen = 10;
+        const headAngle = 0.5;
+        ctx.fillStyle = "#e8839b";
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax - headLen * Math.cos(aRad - headAngle), ay - headLen * Math.sin(aRad - headAngle));
+        ctx.lineTo(ax - headLen * Math.cos(aRad + headAngle), ay - headLen * Math.sin(aRad + headAngle));
+        ctx.closePath();
+        ctx.fill();
+
+        // Label
+        ctx.fillStyle = "#999";
+        ctx.font = "bold 12px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(p.label, p.x, p.y + p.radius + 22);
+
+        const dir = p.speed > 0 ? "Forward" : p.speed < 0 ? "Backward" : "Stopped";
+        ctx.fillStyle = p.speed !== 0 ? "#8ad4a8" : "#ccc";
+        ctx.font = "11px 'Segoe UI', sans-serif";
+        ctx.fillText(dir, p.x, p.y + p.radius + 37);
+    }
+
+    function hitTest(mx, my) {
+        for (const p of parts) {
+            if (p.type === "wheel") {
+                const d = Math.hypot(mx - p.x, my - p.y);
+                if (d <= p.radius) return p;
+            } else {
+                const ex = p.x + p.len * Math.cos(p.angle * DEG);
+                const ey = p.y + p.len * Math.sin(p.angle * DEG);
+                const dist = distToSegment(mx, my, p.x, p.y, ex, ey);
+                if (dist < 14) return p;
+            }
+        }
+        return null;
+    }
+
+    function distToSegment(px, py, x1, y1, x2, y2) {
+        const dx = x2 - x1, dy = y2 - y1;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+        let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+        t = Math.max(0, Math.min(1, t));
+        return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    }
+
+    function getMousePos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        return {
+            x: (e.clientX - rect.left) * scaleX,
+            y: (e.clientY - rect.top) * scaleY
+        };
+    }
+
+    function getTouchPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        const touch = e.touches[0];
+        return {
+            x: (touch.clientX - rect.left) * scaleX,
+            y: (touch.clientY - rect.top) * scaleY
+        };
+    }
+
+    function onPress(mx, my) {
+        const hit = hitTest(mx, my);
+        if (hit) {
+            activePart = hit;
+            startX = mx;
+            startY = my;
+            isSending = true;
+        }
+    }
+
+    function onDrag(mx, my) {
+        if (!activePart) return;
+
+        const dx = mx - activePart.x;
+        const dy = my - activePart.y;
+        const newAngle = Math.atan2(dy, dx) / DEG;
+
+        if (activePart.type === "wheel") {
+            activePart.angle = newAngle;
+            const oldAngle = Math.atan2(startY - activePart.y, startX - activePart.x) / DEG;
+            const change = ((newAngle - oldAngle) + 360) % 360;
+            activePart.speed = change < 180 ? 1 : -1;
+        } else if (activePart.type === "leg") {
+            const angleDiff = ((newAngle - activePart.initialAngle + 180) % 360) - 180;
+            if (angleDiff >= -60 && angleDiff <= 60) {
+                activePart.angle = newAngle;
+                const idx = parts.indexOf(activePart);
+                const joint = parts[idx + 1];
+                joint.x = activePart.x + activePart.len * Math.cos(newAngle * DEG);
+                joint.y = activePart.y + activePart.len * Math.sin(newAngle * DEG);
+                joint.angle = newAngle + joint.relativeAngle;
+            }
+        } else if (activePart.type === "joint") {
+            const idx = parts.indexOf(activePart);
+            const leg = parts[idx - 1];
+            const relAngle = ((newAngle - leg.angle) + 360) % 360;
+            if (relAngle >= 0 && relAngle <= 60) {
+                activePart.relativeAngle = relAngle;
+                activePart.angle = leg.angle + relAngle;
+            }
+        }
+
+        startX = mx;
+        startY = my;
+        draw();
+        updateDisplay();
+        sendData();
+    }
+
+    function onRelease() {
+        if (activePart && activePart.type === "wheel") {
+            activePart.speed = 0;
+        }
+        activePart = null;
+        isSending = false;
+        draw();
+        updateDisplay();
+    }
+
+    // Mouse events
+    canvas.addEventListener("mousedown", (e) => { const p = getMousePos(e); onPress(p.x, p.y); });
+    canvas.addEventListener("mousemove", (e) => { const p = getMousePos(e); onDrag(p.x, p.y); });
+    canvas.addEventListener("mouseup", () => onRelease());
+    canvas.addEventListener("mouseleave", () => onRelease());
+
+    // Touch events
+    canvas.addEventListener("touchstart", (e) => { e.preventDefault(); const p = getTouchPos(e); onPress(p.x, p.y); }, { passive: false });
+    canvas.addEventListener("touchmove", (e) => { e.preventDefault(); const p = getTouchPos(e); onDrag(p.x, p.y); }, { passive: false });
+    canvas.addEventListener("touchend", (e) => { e.preventDefault(); onRelease(); }, { passive: false });
+
+    function sendData() {
+        if (!isSending) return;
+        socket.emit("control_data", {
+            left_leg: parts[0].angle,
+            left_joint: parts[1].relativeAngle,
+            right_leg: parts[2].angle,
+            right_joint: parts[3].relativeAngle,
+            left_wheel_speed: parts[4].speed,
+            right_wheel_speed: parts[5].speed
+        });
+    }
+
+    function updateDisplay() {
+        document.getElementById("val-ll").innerHTML = parts[0].angle.toFixed(1) + "&deg;";
+        document.getElementById("val-lj").innerHTML = parts[1].relativeAngle.toFixed(1) + "&deg;";
+        document.getElementById("val-rl").innerHTML = parts[2].angle.toFixed(1) + "&deg;";
+        document.getElementById("val-rj").innerHTML = parts[3].relativeAngle.toFixed(1) + "&deg;";
+        const ldir = parts[4].speed > 0 ? "Forward" : parts[4].speed < 0 ? "Backward" : "Stopped";
+        const rdir = parts[5].speed > 0 ? "Forward" : parts[5].speed < 0 ? "Backward" : "Stopped";
+        document.getElementById("val-lw").textContent = ldir;
+        document.getElementById("val-rw").textContent = rdir;
+    }
+
+    draw();
+    </script>
+</body>
+</html>
